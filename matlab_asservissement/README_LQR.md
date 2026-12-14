@@ -1,6 +1,6 @@
-# `simulation_roue_reaction.m` : dimensionnement et commande LQR d'une moto à roue de réaction
+# README : dimensionnement et commande LQR d'une moto à roue de réaction
 
-> Projet Gr5, EMINES (UM6P) : moto électrique autonome de livraison, auto-équilibrée par une **roue de réaction**.
+> Projet Gr5, EMINES (UM6P) : Moto électrique autonome de livraison, auto-équilibrée par une **roue de réaction**.
 > Ce script contient **tout le calcul** du dossier de dimensionnement : modèle, pré-dimensionnement, commande LQR, simulations, choix des moteurs, traction, freinage, direction, énergie et modèle Simulink.
 
 ---
