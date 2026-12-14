@@ -1,4 +1,4 @@
-# `simulation_simple_PID.m` : pourquoi un PID sur l'angle ne suffit pas
+# Simulation PID : pourquoi un PID sur l'angle ne suffit pas
 
 > Projet Gr5, EMINES (UM6P) : moto auto-équilibrée par une **roue de réaction**.
 > Ce script court montre, chiffres et courbes à l'appui, qu'un **PID qui ne mesure que l'angle de roulis** ne peut pas stabiliser durablement la moto. C'est la justification du passage à la commande **LQR** (voir `simulation_roue_reaction.m`).
@@ -7,7 +7,7 @@
 
 ## Sommaire
 
-1. [L'idée en une minute](#1-lidée-en-une-minute)
+1. [En bref](#1-en-bref)
 2. [Prérequis et lancement](#2-prérequis-et-lancement)
 3. [Le modèle utilisé](#3-le-modèle-utilisé)
 4. [Le script pas à pas](#4-le-script-pas-à-pas)
@@ -18,7 +18,7 @@
 
 ---
 
-## 1. L'idée en une minute
+## 1. En bref
 
 Le moteur fait tourner une roue lourde ; en réaction, le châssis est poussé dans l'autre sens. Un PID classique calcule la tension du moteur à partir de l'**erreur d'angle** :
 
