@@ -183,31 +183,3 @@ suivis d'une ligne par départ (+10°, −10°) et du résultat de l'essai avec 
 ### Conclusion à retenir
 
 Le PID sur l'angle seul est **mono-variable** : il ne peut pas annuler à la fois l'angle et la vitesse de la roue. Il faut un correcteur qui mesure aussi $\dot\theta$ et la vitesse de roue : c'est le **LQR**, qui reste stable avec le même biais (figure `biais_pid_lqr.png` produite par `simulation_roue_reaction.m`, section 9).
-
----
-
-## 7. Expériences à faire soi-même
-
-| Modification | Où | Ce qu'on devrait voir |
-|---|---|---|
-| `Kp = 40; Ki = 300;` | étape 1 | avec la CAO actuelle (3,00 kg) la moto tient encore à 10°, mais la roue ne revient toujours pas au repos |
-| `Kp = 80; Ki = 50;` | étape 1 | la moto tombe en 0,7 s dès l'essai 1 : le réglage est étroit |
-| `biais_deg = 0.1;` | essais | la chute est retardée mais arrive quand même |
-| `biais_deg = 0;` et départ à 0° | essais | équilibre parfait… tant que tout est idéal |
-| ouvrir le `.slx` et modifier un gain | Simulink | relancer avec le bouton *Run* du modèle |
-
----
-
-## 8. Questions fréquentes
-
-**Le PID fonctionne pourtant dans l'essai 1 ?** Oui pour l'angle, c'est ce qui le rend trompeur. Mais la roue garde de la vitesse : le prochain redressement part d'une roue déjà lancée, plus proche de la saturation.
-
-**Pourquoi ne pas ajouter un second PID sur la vitesse de roue ?** C'est possible (PID en cascade), mais revient à construire à la main un retour d'état : le LQR le fait de façon optimale et systématique.
-
-**Pourquoi le seuil de chute est-il 26,9° et pas 45° ?** Parce qu'au-delà de $\arcsin(\tau_s/Mg)$ la gravité l'emporte sur le couple maximal du moteur : la moto est déjà perdue, inutile d'attendre 45°.
-
-**Le modèle est-il le même que dans le script principal ?** Oui : mêmes données, même moteur, mêmes matrices $A$ et $B$ (bloc State-Space).
-
-**Un modèle aussi simple est-il assez rigoureux ?** Oui pour ces essais : la limite de couple du moteur n'est jamais atteinte (vérifié dans le script principal) et $\sin\theta \approx \theta$ reste précis à 1,2 % près à 15°. Les résultats sont ceux de l'ancien modèle détaillé (chute à 3,27 s avec le biais).
-
-**Pourquoi les courbes de l'essai 2 s'arrêtent-elles vers 3,3 s ?** La moto est tombée ($|\theta| > \theta_{chute}$) : au-delà, le modèle n'a plus de sens physique, le script coupe donc les courbes. Le script principal (section 9) refait le même essai avec ce modèle et avec le modèle LQR et trouve 3,27 s pour le PID.
