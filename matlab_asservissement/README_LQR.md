@@ -355,20 +355,6 @@ Après chaque modification : relancer tout le script, car les sections dépenden
 
 ---
 
-## 8. Questions fréquentes
-
-**Pourquoi un LQR et pas un PID ?** Le PID ne regarde que l'angle. Or la roue accumule du moment cinétique : sans retour sur sa vitesse, elle finit par saturer. Le LQR utilise les trois états ($\theta$, $\dot\theta$, $w$) et ramène la roue au repos.
-
-**Pourquoi la roue revient-elle au repos alors qu'elle a absorbé l'impulsion de la gravité ?** Le LQR fait légèrement dépasser la verticale à la moto : la gravité pousse alors dans l'autre sens et « vide » le moment cinétique de la roue.
-
-**Pourquoi simuler à 1,5 ms avec un modèle discret ?** C'est la période du calculateur embarqué : le gain est calculé pour ce fonctionnement échantillonné, pas pour un correcteur continu idéal.
-
-**Le script dit `ok = 0` alors que la moto ne tombe pas ?** `ok` exige aussi que la roue reste sous $w_{service}$ et revienne au repos. Une simulation peut ne pas chuter et échouer quand même.
-
-**Pourquoi le seuil de chute change-t-il d'un cas à l'autre ?** Parce qu'il vaut $\arcsin(\tau_{\max}/k_g)$ : un moteur plus puissant ou une roue plus légère (donc $k_g$ plus petit) repoussent l'angle à partir duquel la gravité l'emporte.
-
----
-
 ## 9. Glossaire des variables
 
 | Variable | Signification | Unité |
