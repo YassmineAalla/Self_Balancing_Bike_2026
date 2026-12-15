@@ -9,11 +9,11 @@
 %    3. Pre-dimensionnement analytique (profil triangulaire de theta_dot)
 %    4. Validation par simulation de la boucle discrete (+/-10 deg)
 %    5. Masse de la roue de reaction, choix du motoreducteur
-%    6. Robustesse (retard, erreur de modele, seuil, biais capteur)
-%    7. PID vs LQR
+%    6. Robustesse (retard, erreur de modele, seuil de service, tension, charge)
+%    7. PID vs LQR (depart a 10 deg, puis poussees sur la moto)
 %    8. Traction, freinage, direction, energie
 %    9. Modeles Simulink simples du LQR et du PID (meme bloc State-Space)
-%       + essai de biais 0,5 deg : LQR et PID simules dans Simulink (biais_pid_lqr.png)
+%       + essai de perturbation (3 poussees) : LQR et PID simules dans Simulink (perturbation_pid_lqr.png)
 %  Les valeurs marquees [A CONFIRMER] sont des hypotheses a remplacer par
 %  les valeurs lues sur la CAO SolidWorks.
 %  Necessite : Control System Toolbox (dlqr) ; Simulink pour la section 9.
@@ -52,7 +52,11 @@ P.Ts   = 1.5e-3;                % periode d'echantillonnage [s]
 % Au-dela, theta'' > 0 vers l'exterieur quel que soit la commande : retour impossible.
 P.tau_boite = 25*0.0980665;     % couple instantane max admissible par la boite 37D (fiche Pololu : 25 kgf.cm) [N.m]
 P.retard   = 0;                 % retard pur en nombre d'echantillons
-P.biais    = 0;                 % biais de mesure de l'angle [rad]
+% Perturbation : poussee laterale sur la moto = couple exterieur sur le chassis (N.m),
+% en creneaux de duree P.pert_duree, aux instants P.pert_instants (0 = pas de perturbation)
+P.pert_couple   = 0;            % [N.m]
+P.pert_duree    = 0.1;          % [s]
+P.pert_instants = [1 4 7];      % [s]
 P.k_service = 0.95;             % w_service = k_service * w_nl
 T_rise  = 0.5;                  % temps de retour impose [s]
 th_spec = 10;                   % inclinaison initiale du cahier des charges [deg]
@@ -188,7 +192,7 @@ for k = 1:numel(cat_m)
 end
 
 %% ======================================================================
-%% 6. ROBUSTESSE (retard, erreur de modele, seuil de service, biais capteur)
+%% 6. ROBUSTESSE (retard, erreur de modele, seuil de service, tension, charge)
 %% ======================================================================
 fprintf('\n=== Robustesse, theta0 = %d deg ===\n', th_spec);
 for d = 0:4
@@ -203,10 +207,6 @@ end
 for ks = [0.90 0.95 1.00]
     fprintf('seuil de service %.2f w_nl : theta0,max = %.2f deg\n', ks, angle_max(Pm.mw0,Pm,ks*Pm.wnl,T_rise,false));
 end
-Q_ = Pm; Q_.biais = deg2rad(0.5);
-Rb = simulate(Q_.mw0, 0, 60, Q_, Q_.w_service);
-fprintf('Biais de mesure +0.5 deg, depart a 0 deg, 60 s (LQR) : chute = %d, w(60 s) = %.2f rad/s, theta reel = %.3f deg\n', ...
-    Rb.fell, Rb.x(end,3), rad2deg(Rb.x(end,1)));
 % Tension reelle de la batterie : la fiche Pololu est donnee a 12 V ; tau_s et w_nl sont
 % proportionnels a la tension (k_u = Kt/Ra et b_e = Kt*Kb/Ra ne changent pas).
 % 12,6 V = 3S pleine charge, 11,1 V = 3S nominal, 10,5 V = 3S en fin de decharge (partie V du dossier).
@@ -235,10 +235,17 @@ Rp = simulate(Pm.mw0, th_spec, 5, Pm, Pm.w_service, pid);
 fprintf('\n=== PID vs LQR (theta0 = %d deg) ===\n', th_spec);
 fprintf('Fin a 5 s - LQR : theta = %.2f deg, w = %.1f rad/s ; PID : theta = %.2f deg, w = %.1f rad/s (w_max = %.1f)\n', ...
     rad2deg(Rl.x(end,1)), Rl.x(end,3), rad2deg(Rp.x(end,1)), Rp.x(end,3), Rp.wmax);
-Q_ = Pm; Q_.biais = deg2rad(0.5);
-Rpb = simulate(Q_.mw0, 0, 20, Q_, Q_.w_service, pid);
-fprintf('PID + biais capteur 0.5 deg : chute = %d a t = %.2f s\n', Rpb.fell, Rpb.t(end));
-% (l'essai de biais LQR / PID sur les modeles Simulink est fait en section 9)
+% Perturbation : 3 poussees identiques de 0,3 N.m pendant 0,1 s (t = 1, 4 et 7 s), moto
+% au depart droite et immobile. Meme essai dans Simulink en section 9 (figure).
+Q_ = Pm; Q_.pert_couple = 0.3;
+for c = 1:2
+    if c == 1, Rq = simulate(Q_.mw0, 0, 10, Q_, Q_.w_service); nom = 'LQR';
+    else,      Rq = simulate(Q_.mw0, 0, 10, Q_, Q_.w_service, pid); nom = 'PID'; end
+    k4 = find(Rq.t >= 3.9, 1); k7 = find(Rq.t >= 6.9, 1);
+    w4 = NaN; w7 = NaN; if ~isempty(k4), w4 = Rq.x(k4,3); end; if ~isempty(k7), w7 = Rq.x(k7,3); end
+    fprintf('%s, 3 poussees de 0,3 N.m : chute = %d (t = %.2f s) ; |theta|max = %.2f deg ; w avant 2e / 3e poussee = %.2f / %.2f rad/s\n', ...
+        nom, Rq.fell, Rq.t(end), max(abs(rad2deg(Rq.x(:,1)))), w4, w7);
+end
 if do_plots
     figure('Color','w','Position',[140 80 900 700]); tiledlayout(3,1,'TileSpacing','compact');
     nexttile; hold on; grid on; plot(Rl.t,rad2deg(Rl.x(:,1)),'LineWidth',1.5); plot(Rp.t,rad2deg(Rp.x(:,1)),'LineWidth',1.5);
@@ -275,23 +282,24 @@ verifier_direction(T,P);
 verifier_energie(P);
 
 %% ======================================================================
-%% 9. MODELES SIMULINK SIMPLES (LQR et PID) + ESSAI DE BIAIS
+%% 9. MODELES SIMULINK SIMPLES (LQR et PID) + ESSAI DE PERTURBATION
 %% ======================================================================
-% Les deux modeles utilisent le MEME bloc State-Space (A, B, C = I, D = 0) que le script :
-%   pendule_lqr_simple.slx : x -> ZOH (Ts) -> + biais -> Kr*u -> saturation +/-12 V -> State-Space
-%   pendule_pid_simple.slx : theta + biais - consigne -> PID (sature +/-12 V) -> State-Space
+% Les deux modeles utilisent le MEME bloc State-Space que le script, avec deux entrees :
+%   u (tension) et p (couple de perturbation sur le chassis) : x' = A x + [B Bp] [u ; p]
+%   pendule_lqr_simple.slx : x -> ZOH (Ts) -> Kr*u -> saturation +/-12 V -> Mux(u, p) -> State-Space
+%   pendule_pid_simple.slx : theta - consigne -> PID (sature +/-12 V) -> Mux(u, p) -> State-Space
 % Le modele lineaire suffit : le script verifie que la limite de couple |ku u - be w| <= tau_max
 % n'est jamais atteinte avec le 30:1 (memes resultats avec ou sans), et sin(theta) ~ theta a 1,2 %
 % pres a 15 deg. Les courbes sont coupees a la chute (|theta| > theta_chute).
-Ts = P.Ts; MAXU = P.MAXU; x0 = [deg2rad(th_spec);0;0]; %#ok<NASGU>
-save('parametres_simulink.mat','A','B','Kr','Ts','x0','MAXU','pid');
-fprintf('\nparametres_simulink.mat ecrit (A, B, Kr, Ts, x0, MAXU, pid)\n');
+Ts = P.Ts; MAXU = P.MAXU; x0 = [deg2rad(th_spec);0;0]; Bp = [0; 1/Jp; -1/Jp]; %#ok<NASGU>
+save('parametres_simulink.mat','A','B','Bp','Kr','Ts','x0','MAXU','pid');
+fprintf('\nparametres_simulink.mat ecrit (A, B, Bp, Kr, Ts, x0, MAXU, pid)\n');
 if lancer_simulink
     try
         [~,~,~,~,kgb] = plant(Pm.mw0,Pm); thc = seuil_chute(Pm.tau_max,kgb);
-        m  = construire_simulink_lqr(A,B,Kr,Pm.Ts,Pm.MAXU,th_spec,5);
-        mp = construire_simulink_pid(A,B,pid,Pm.MAXU,th_spec,5);
-        % ---- Essai 1 : depart a +/-10 deg, LQR dans Simulink (une courbe par depart, pas de superposition) ----
+        m  = construire_simulink_lqr(A,B,Bp,Kr,Pm.Ts,Pm.MAXU,th_spec,5);
+        mp = construire_simulink_pid(A,B,Bp,pid,Pm.MAXU,th_spec,5);
+        % ---- Essai 1 : depart a +/-10 deg, LQR dans Simulink (une courbe par depart) ----
         if do_plots
             figure('Color','w','Position',[160 100 1000 650]); tl = tiledlayout(3,1,'TileSpacing','compact');
             etiq = {'\theta (deg)','vitesse roue relative w (rad/s)','tension u (V)'};
@@ -312,31 +320,35 @@ if lancer_simulink
             xlabel(ax2(3),'t (s)'); title(tl,'LQR simule dans Simulink (pendule\_lqr\_simple.slx), depart a +/-10 deg');
             exportgraphics(gcf,'simulink_lqr.png','Resolution',200);
         end
-        % ---- Essai 2 : biais de mesure 0,5 deg, depart a 0 deg, 10 s : LQR et PID ----
-        biais = deg2rad(0.5);
-        set_param([m '/Moto'],'X0','[0;0;0]');  set_param([m '/Biais'],'Value',mat2str([biais;0;0],10)); set_param(m,'StopTime','10');
-        set_param([mp '/Moto'],'X0','[0;0;0]'); set_param([mp '/Biais'],'Value',sprintf('%.10g',biais));   set_param(mp,'StopTime','10');
+        % ---- Essai 2 : perturbation, depart a 0 deg, 10 s : LQR et PID ----
+        % 3 poussees identiques sur la moto : couple de 0,3 N.m pendant 0,1 s a t = 1, 4 et 7 s
+        for mm = {m, mp}
+            set_param([mm{1} '/Moto'],'X0','[0;0;0]'); set_param(mm{1},'StopTime','10');
+            set_param([mm{1} '/Perturbation'],'Amplitude','0.3');
+        end
         [tL,thL,wL,tcL] = jusqua_chute(sim(m), thc);
         [tP,thP,wP,tcP] = jusqua_chute(sim(mp), thc);
-        fprintf('Simulink, biais 0.5 deg - LQR : chute a t = %.2f s (Inf = pas de chute) ; a 10 s theta = %.3f deg, w = %.2f rad/s\n', tcL, thL(end), wL(end));
-        fprintf('Simulink, biais 0.5 deg - PID : chute a t = %.2f s ; |w| juste avant = %.1f rad/s (w_nl = %.1f)\n', tcP, abs(wP(end)), Pm.wnl);
+        fprintf('Simulink, 3 poussees - LQR : chute a t = %.2f s (Inf = pas de chute) ; |theta|max = %.2f deg ; w(10 s) = %.2f rad/s\n', tcL, max(abs(thL)), wL(end));
+        fprintf('Simulink, 3 poussees - PID : chute a t = %.2f s (Inf = pas de chute) ; |theta|max = %.2f deg ; |w|max = %.1f rad/s (w_nl = %.1f)\n', tcP, max(abs(thP)), max(abs(wP)), Pm.wnl);
         if do_plots
-            figure('Color','w','Position',[160 100 900 520]); tl = tiledlayout(2,1,'TileSpacing','compact');
+            figure('Color','w','Position',[160 100 900 560]); tl = tiledlayout(2,1,'TileSpacing','compact');
             nexttile; hold on; grid on;
             plot(tL,thL,'LineWidth',1.5); plot(tP,thP,'LineWidth',1.5);
             if isfinite(tcP), plot(tP(end),thP(end),'x','MarkerSize',10,'LineWidth',2,'Color',[0.85 0.33 0.1]); end
-            yline(thc,'r--'); yline(-thc,'r--'); ylim([-thc-5 10]); xlim([0 10]); ylabel('\theta reel (deg)');
-            legend('LQR','PID','chute','\pm\theta_{chute}','Location','southwest');
+            xline([1 4 7],':','poussee'); yline(-thc,'r--'); ylim([-thc-3 5]); xlim([0 10]); ylabel('\theta (deg)');
+            legend('LQR','PID','Location','southwest');
             nexttile; hold on; grid on;
             plot(tL,wL,'LineWidth',1.5); plot(tP,wP,'LineWidth',1.5); xlim([0 10]);
+            yline(-Pm.wnl,'k--','-w_{nl}'); xline([1 4 7],':');
             ylabel('vitesse roue w (rad/s)'); xlabel('t (s)');
-            title(tl,'Simulink, biais de mesure de 0,5 deg : le LQR se stabilise, le PID chute (courbes arretees a la chute)');
-            exportgraphics(gcf,'biais_pid_lqr.png','Resolution',200);
+            title(tl,'3 poussees de 0,3 N.m pendant 0,1 s : le LQR revient au repos, la roue du PID s''emballe');
+            exportgraphics(gcf,'perturbation_pid_lqr.png','Resolution',200);
         end
-        % remise a l'etat nominal (depart a +10 deg, sans biais) et ouverture des deux modeles
-        set_param([m '/Biais'],'Value','[0;0;0]'); set_param([m '/Moto'],'X0',mat2str(x0,10)); set_param(m,'StopTime','5');
-        set_param([mp '/Biais'],'Value','0');      set_param([mp '/Moto'],'X0',mat2str(x0,10)); set_param(mp,'StopTime','5');
-        save_system(m); save_system(mp); open_system(m); open_system(mp);
+        % remise a l'etat nominal (depart a +10 deg, sans perturbation) et ouverture des deux modeles
+        for mm = {m, mp}
+            set_param([mm{1} '/Perturbation'],'Amplitude','0'); set_param([mm{1} '/Moto'],'X0',mat2str(x0,10));
+            set_param(mm{1},'StopTime','5'); save_system(mm{1}); open_system(mm{1});
+        end
     catch err
         fprintf('Section Simulink ignoree (%s)\n', err.message);
     end
@@ -345,9 +357,10 @@ end
 %% ======================================================================
 %% FONCTIONS LOCALES
 %% ======================================================================
-function m = construire_simulink_lqr(A,B,Kr,Ts,MAXU,theta0_deg,tfin)
-    % Modele SIMPLE (meme schema que la figure du rapport) :
-    %   Moto (State-Space : x' = A x + B u, y = x) -> ZOH (Ts) -> + Biais -> Kr*u -> Saturation -> Moto
+function m = construire_simulink_lqr(A,B,Bp,Kr,Ts,MAXU,theta0_deg,tfin)
+    % Modele SIMPLE (schema du rapport) :
+    %   Moto (State-Space : x' = A x + [B Bp] [u ; p], y = x) -> ZOH (Ts) -> Kr*u -> Saturation -> Mux -> Moto
+    % p = couple de perturbation sur le chassis (bloc Perturbation, amplitude 0 par defaut).
     % Sorties : Scope (motor_voltage, pendulum_angle, pendulum_velocity, motor_velocity)
     % et To Workspace (sim_x = [theta theta' w], sim_u = tension saturee).
     m = 'pendule_lqr_simple';
@@ -357,12 +370,12 @@ function m = construire_simulink_lqr(A,B,Kr,Ts,MAXU,theta0_deg,tfin)
     blk = @(src,nom,pos,varargin) add_block(src,[m '/' nom],'Position',pos,varargin{:});
     S = 'simulink/';
     blk([S 'Math Operations/Gain'],'Kr*u',[120 245 200 285],'Gain',mat2str(Kr,10),'Multiplication','Matrix(K*u)');
-    blk([S 'Discontinuities/Saturation'],'Saturation',[260 250 300 280],'UpperLimit',num2str(MAXU),'LowerLimit',num2str(-MAXU));
-    blk([S 'Continuous/State-Space'],'Moto',[380 220 560 310],'A',mat2str(A,10),'B',mat2str(B,10), ...
-        'C','eye(3)','D','zeros(3,1)','X0',mat2str([deg2rad(theta0_deg);0;0],10));
+    blk([S 'Discontinuities/Saturation'],'Saturation',[240 250 280 280],'UpperLimit',num2str(MAXU),'LowerLimit',num2str(-MAXU));
+    ajouter_perturbation(m,[230 330 290 360]);
+    blk([S 'Signal Routing/Mux'],'Entrees',[320 240 325 340],'Inputs','2');
+    blk([S 'Continuous/State-Space'],'Moto',[380 220 560 310],'A',mat2str(A,10),'B',mat2str([B Bp],10), ...
+        'C','eye(3)','D','zeros(3,2)','X0',mat2str([deg2rad(theta0_deg);0;0],10));
     blk([S 'Discrete/Zero-Order Hold'],'ZOH',[440 420 480 450],'SampleTime',num2str(Ts,10),'Orientation','left');
-    blk([S 'Sources/Constant'],'Biais',[240 480 330 510],'Value','[0;0;0]','Orientation','left');   % [biais theta; 0; 0] (rad)
-    blk([S 'Math Operations/Sum'],'Mesure',[60 420 90 450],'Inputs','++','IconShape','round');
     blk([S 'Signal Routing/Mux'],'Mux_u',[270 150 275 190],'Inputs','2');
     blk([S 'Signal Routing/Demux'],'Demux',[680 200 685 320],'Outputs','3');
     blk([S 'Sinks/Scope'],'Scope',[800 120 860 340],'NumInputPorts','4');
@@ -370,8 +383,8 @@ function m = construire_simulink_lqr(A,B,Kr,Ts,MAXU,theta0_deg,tfin)
     blk([S 'Sinks/To Workspace'],'Sauve_u',[680 430 760 455],'VariableName','sim_u','SaveFormat','Timeseries');
     lien = @(a,b) add_line(m,a,b,'autorouting','on');
     lien('Kr*u/1','Saturation/1'); lien('Kr*u/1','Mux_u/1'); lien('Saturation/1','Mux_u/2');
-    lien('Saturation/1','Moto/1');
-    lien('Moto/1','ZOH/1'); lien('ZOH/1','Mesure/1'); lien('Biais/1','Mesure/2'); lien('Mesure/1','Kr*u/1');
+    lien('Saturation/1','Entrees/1'); lien('Perturbation/1','Entrees/2'); lien('Entrees/1','Moto/1');
+    lien('Moto/1','ZOH/1'); lien('ZOH/1','Kr*u/1');
     nommer(lien('Mux_u/1','Scope/1'),'motor_voltage');
     lien('Moto/1','Demux/1');
     nommer(lien('Demux/1','Scope/2'),'pendulum_angle');
@@ -381,10 +394,10 @@ function m = construire_simulink_lqr(A,B,Kr,Ts,MAXU,theta0_deg,tfin)
     save_system(m, fullfile(pwd,[m '.slx']));
 end
 
-function m = construire_simulink_pid(A,B,pid,MAXU,theta0_deg,tfin)
+function m = construire_simulink_pid(A,B,Bp,pid,MAXU,theta0_deg,tfin)
     % Modele SIMPLE, meme partie physique que le LQR (bloc State-Space identique) :
-    %   e = theta + biais - consigne -> PID (filtre N = 100, sortie saturee +/-12 V,
-    %   anti-emballement par clamping) -> Moto (State-Space) -> Demux -> theta
+    %   e = theta - consigne -> PID (filtre N = 100, sortie saturee +/-12 V,
+    %   anti-emballement par clamping) -> Mux(u, p) -> Moto (State-Space) -> Demux -> theta
     % Le PID ne lit que l'angle (sortie 1 du Demux) : c'est toute la difference avec le LQR.
     m = 'pendule_pid_simple';
     if bdIsLoaded(m), close_system(m,0); end
@@ -393,20 +406,22 @@ function m = construire_simulink_pid(A,B,pid,MAXU,theta0_deg,tfin)
     blk = @(src,nom,pos,varargin) add_block(src,[m '/' nom],'Position',pos,varargin{:});
     S = 'simulink/';
     blk([S 'Sources/Constant'],'Consigne',[20 180 70 210],'Value','0');
-    blk([S 'Sources/Constant'],'Biais',[20 300 70 330],'Value','0');            % biais de mesure (rad)
-    blk([S 'Math Operations/Sum'],'Erreur',[120 250 150 280],'Inputs','-++','IconShape','round');
-    blk([S 'Continuous/PID Controller'],'PID',[200 240 280 290],'P',num2str(pid(1),10),'I',num2str(pid(2),10), ...
+    blk([S 'Math Operations/Sum'],'Erreur',[120 250 150 280],'Inputs','-+','IconShape','round');
+    blk([S 'Continuous/PID Controller'],'PID',[190 240 270 290],'P',num2str(pid(1),10),'I',num2str(pid(2),10), ...
         'D',num2str(pid(3),10),'N','100','LimitOutput','on','UpperSaturationLimit',num2str(MAXU), ...
         'LowerSaturationLimit',num2str(-MAXU),'AntiWindupMode','clamping');
-    blk([S 'Continuous/State-Space'],'Moto',[380 220 560 310],'A',mat2str(A,10),'B',mat2str(B,10), ...
-        'C','eye(3)','D','zeros(3,1)','X0',mat2str([deg2rad(theta0_deg);0;0],10));
+    ajouter_perturbation(m,[230 330 290 360]);
+    blk([S 'Signal Routing/Mux'],'Entrees',[320 240 325 340],'Inputs','2');
+    blk([S 'Continuous/State-Space'],'Moto',[380 220 560 310],'A',mat2str(A,10),'B',mat2str([B Bp],10), ...
+        'C','eye(3)','D','zeros(3,2)','X0',mat2str([deg2rad(theta0_deg);0;0],10));
     blk([S 'Signal Routing/Demux'],'Demux',[640 200 645 320],'Outputs','3');
     blk([S 'Sinks/Scope'],'Scope',[800 120 860 340],'NumInputPorts','4');
     blk([S 'Sinks/To Workspace'],'Sauve_x',[640 380 720 405],'VariableName','sim_x','SaveFormat','Timeseries');
     blk([S 'Sinks/To Workspace'],'Sauve_u',[640 430 720 455],'VariableName','sim_u','SaveFormat','Timeseries');
     lien = @(a,b) add_line(m,a,b,'autorouting','on');
-    lien('Consigne/1','Erreur/1'); lien('Biais/1','Erreur/3'); lien('Erreur/1','PID/1');
-    lien('PID/1','Moto/1'); lien('Moto/1','Demux/1');
+    lien('Consigne/1','Erreur/1'); lien('Erreur/1','PID/1');
+    lien('PID/1','Entrees/1'); lien('Perturbation/1','Entrees/2'); lien('Entrees/1','Moto/1');
+    lien('Moto/1','Demux/1');
     lien('Demux/1','Erreur/2');                                  % retour : l'angle seul
     nommer(lien('PID/1','Scope/1'),'motor_voltage');
     nommer(lien('Demux/1','Scope/2'),'pendulum_angle');
@@ -414,6 +429,13 @@ function m = construire_simulink_pid(A,B,pid,MAXU,theta0_deg,tfin)
     nommer(lien('Demux/3','Scope/4'),'motor_velocity');
     lien('Moto/1','Sauve_x/1'); lien('PID/1','Sauve_u/1');
     save_system(m, fullfile(pwd,[m '.slx']));
+end
+
+function ajouter_perturbation(m,pos)
+    % Poussee sur la moto : creneaux de 0,1 s toutes les 3 s a partir de t = 1 s
+    % (soit t = 1, 4 et 7 s sur 10 s). Amplitude en N.m, 0 par defaut (pas de perturbation).
+    add_block('simulink/Sources/Pulse Generator',[m '/Perturbation'],'Position',pos, ...
+        'PulseType','Time based','Amplitude','0','Period','3','PulseWidth',num2str(100*0.1/3,10),'PhaseDelay','1');
 end
 
 function nommer(h,nom)
@@ -428,6 +450,12 @@ function [t,th,w,t_chute,u] = jusqua_chute(out,th_chute_deg)
     th = rad2deg(X(:,1)); w = X(:,3); u = squeeze(out.sim_u.Data); u = u(:);
     k = find(abs(th) > th_chute_deg, 1);
     if isempty(k), t_chute = Inf; else, t_chute = t(k); t = t(1:k); th = th(1:k); w = w(1:k); u = u(1:k); end
+end
+
+function p = perturbation(t,P)
+    % couple de perturbation sur le chassis a l'instant t (creneaux de P.pert_duree aux instants P.pert_instants)
+    p = 0;
+    if P.pert_couple ~= 0 && any(t >= P.pert_instants & t < P.pert_instants + P.pert_duree), p = P.pert_couple; end
 end
 
 function Pm = motor_model(P,tau_s,rpm)
@@ -501,6 +529,7 @@ function R = integrate(~,th0_deg,T,P,wsvc,Jp,J2,kg,Kr,pid,~,~)
     % Ad, Bd sont ceux du systeme REEL simule (Jp, J2, kg), le gain Kr celui du modele nominal.
     [A,B] = matrices(Jp,J2,kg,P);
     [Ad,Bd] = discretiser(A,B,P.Ts);
+    [~,Bp]  = discretiser(A,[0; 1/Jp; -1/Jp],P.Ts);  % entree de perturbation (couple sur le chassis)
     N = round(T/P.Ts); h = P.Ts;
     X = zeros(N+1,3); U = zeros(N,1);
     x = [deg2rad(th0_deg); 0; 0]; X(1,:) = x';
@@ -509,7 +538,7 @@ function R = integrate(~,th0_deg,T,P,wsvc,Jp,J2,kg,Kr,pid,~,~)
     nr = P.retard;
     file_u = zeros(nr+1,1);
     for k = 1:N
-        xm = x + [P.biais; 0; 0];                 % mesure de l'angle (biais capteur eventuel)
+        xm = x;                                   % etat mesure
         if isempty(pid)
             uc = Kr*xm;
             usat = max(-P.MAXU, min(P.MAXU, uc));
@@ -525,7 +554,7 @@ function R = integrate(~,th0_deg,T,P,wsvc,Jp,J2,kg,Kr,pid,~,~)
         % limite de couple (calage ou boite) : |tau| = |ku u - be w| <= tau_max
         u = max((P.be*x(3) - P.tau_max)/P.ku, min((P.be*x(3) + P.tau_max)/P.ku, u));
         U(k) = u;
-        x = Ad*x + Bd*u;
+        x = Ad*x + Bd*u + Bp*perturbation((k-1)*h, P);
         X(k+1,:) = x';
         if abs(x(1)) > th_chute, fell = true; nf = k; break; end
     end
