@@ -3,7 +3,8 @@
 % But : montrer qu'un PID sur l'angle seul est difficile a regler et insuffisant.
 % Lancer avec Run : le modele est (re)cree, puis 3 essais sont simules :
 %   1) depart a +10 / -10 deg                  : theta -> 0 mais la roue continue de tourner
-%   2) perturbation : 3 poussees de 0,3 N.m pendant 0,1 s (t = 1, 4, 7 s) : la roue s'emballe, la moto tombe
+%   2) perturbation : 3 poussees de 0,3 N.m pendant 0,1 s (t = 1, 4, 7 s) : la roue du PID s'emballe, la moto tombe ;
+%      le meme essai est refait avec le LQR et les deux sont traces sur la meme figure
 %   3) analyse lineaire sur une grille de gains : aucun jeu de gains ne stabilise tous les etats
 % Schema du modele (aussi simple que celui du LQR, meme bloc State-Space) :
 %   consigne -> e = theta - consigne -> PID (sature +/-12 V) -> Mux(u, p) -> Moto (State-Space)
@@ -128,10 +129,34 @@ if size(X,1) ~= numel(t), X = X.'; end
 th = rad2deg(X(:,1)); w = X(:,3);
 ichute = find(abs(th) > theta_chute, 1);
 if ~isempty(ichute), t = t(1:ichute); th = th(1:ichute); w = w(1:ichute); end   % moto au sol : on arrete les courbes
-figure('Color','w','Position',[80 80 1000 450]); tl2 = tiledlayout(2,1,'TileSpacing','compact');
-nexttile; plot(t,th,'LineWidth',1.4); grid on; ylabel('\theta (deg)'); yline(-theta_chute,'r--'); xline([1 4 7],':'); xlim([0 10]);
-nexttile; plot(t,w,'LineWidth',1.4); grid on; ylabel('w (rad/s)'); xlabel('t (s)'); xline([1 4 7],':'); xlim([0 10]);
-title(tl2,sprintf('PID pur, 3 poussees de %.1f N.m : la vitesse de roue augmente a chaque poussee', pert_Nm));
+% --- Meme essai avec le LQR, pour comparer sur la meme figure ---
+% Le LQR (gain Kr de simulation_roue_reaction.m, regle de Bryson, Ts = 1,5 ms) est simule ici
+% directement en boucle discrete sur la MEME moto (memes A, B, Bp) : bloqueur d'ordre zero sur u,
+% saturation +/-12 V, memes poussees. Pas besoin de Simulink ni de la Control System Toolbox.
+Ts = 1.5e-3;  Kr = [158.27 16.013 0.7637];       % u = Kr*x  (valeurs du rapport, section 4.2)
+Bp = [0; 1/J_p; -1/J_p];
+Md = expm([A B Bp; zeros(2,5)]*Ts);              % discretisation exacte (bloqueur d'ordre zero)
+Ad = Md(1:3,1:3); Bd = Md(1:3,4); Bpd = Md(1:3,5);
+tL = (0:Ts:10)'; xL = zeros(3,numel(tL)); uL = zeros(numel(tL),1);
+for k = 1:numel(tL)-1
+    p = pert_Nm*any(tL(k) >= [1 4 7] & tL(k) < [1 4 7] + 0.1);   % poussee de 0,1 s a t = 1, 4, 7 s
+    uL(k) = max(-MAX_V, min(MAX_V, Kr*xL(:,k)));
+    xL(:,k+1) = Ad*xL(:,k) + Bd*uL(k) + Bpd*p;
+end
+thL = rad2deg(xL(1,:)'); wL = xL(3,:)';
+fprintf('LQR, memes poussees : |theta| max = %.2f deg ; |w| max = %.1f rad/s ; w a 10 s = %.2f rad/s ; |u| max = %.1f V\n', ...
+    max(abs(thL)), max(abs(wL)), wL(end), max(abs(uL)));
+
+% --- Figure : PID et LQR sur le meme graphique ---
+figure('Color','w','Position',[80 80 1000 500]); tl2 = tiledlayout(2,1,'TileSpacing','compact');
+nexttile; hold on; grid on;
+plot(tL,thL,'LineWidth',1.4); plot(t,th,'LineWidth',1.4);
+ylabel('\theta (deg)'); yline(theta_chute,'r--'); yline(-theta_chute,'r--'); xline([1 4 7],':'); xlim([0 10]);
+legend({'LQR','PID'},'Location','northwest');
+nexttile; hold on; grid on;
+plot(tL,wL,'LineWidth',1.4); plot(t,w,'LineWidth',1.4);
+ylabel('w (rad/s)'); xlabel('t (s)'); yline(330*2*pi/60,'k--'); yline(-330*2*pi/60,'k--'); xline([1 4 7],':'); xlim([0 10]);
+title(tl2,sprintf('3 poussees de %.1f N.m (t = 1, 4, 7 s) : le LQR revient au repos, la roue du PID s''emballe', pert_Nm));
 exportgraphics(gcf,'PID_essai_perturbation.png','Resolution',200);
 if isempty(ichute)
     fprintf('Poussees de %.1f N.m : pas de chute en 10 s (|w| = %.1f rad/s)\n', pert_Nm, abs(w(end)));
