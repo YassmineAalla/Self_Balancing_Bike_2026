@@ -3,11 +3,12 @@
 % But : montrer qu'un PID sur l'angle seul est difficile a regler et insuffisant.
 % Lancer avec Run : le modele est (re)cree, puis 3 essais sont simules :
 %   1) depart a +10 / -10 deg                  : theta -> 0 mais la roue continue de tourner
-%   2) biais de mesure de 0,5 deg (IMU) a partir de 0 deg : la moto tombe
+%   2) perturbation : 3 poussees de 0,3 N.m pendant 0,1 s (t = 1, 4, 7 s) : la roue s'emballe, la moto tombe
 %   3) analyse lineaire sur une grille de gains : aucun jeu de gains ne stabilise tous les etats
 % Schema du modele (aussi simple que celui du LQR, meme bloc State-Space) :
-%   consigne -> e = theta + biais - consigne -> PID (sature +/-12 V) -> Moto (State-Space)
-%   Moto : x' = A x + B u, y = x = [theta ; theta' ; w]   (w = vitesse relative de la roue)
+%   consigne -> e = theta - consigne -> PID (sature +/-12 V) -> Mux(u, p) -> Moto (State-Space)
+%   p = couple de perturbation sur le chassis (bloc Perturbation, 0 par defaut)
+%   Moto : x' = A x + B u + Bp p, y = x = [theta ; theta' ; w]   (w = vitesse relative de la roue)
 %   Demux : theta revient sur l'erreur (PID pur sur l'angle) ; les 3 etats et u vont au Scope.
 % A et B sont exactement ceux du script du LQR (modele linearise du rapport, equation (15)).
 clear; close all; clc
@@ -37,7 +38,7 @@ Kp = 80;   Ki = 400;   Kd = 3;   N = 100;   % N = filtre de la derivee
 
 %% Essais
 theta0_deg = 10;                % angle initial (le second essai utilise -10)
-biais_deg  = 0.5;               % biais de mesure de l'angle (essai 2)
+pert_Nm    = 0.3;               % poussee sur la moto : couple de 0,3 N.m pendant 0,1 s (essai 2)
 
 fprintf('PID pur - Pololu 37D 30:1 sous %d V\n', MAX_V);
 fprintf('Mg = %.4f N.m/rad ; J_p = %.4e ; J_2 = %.4e kg.m^2 ; Ra = %.3f ohm ; Kt = %.4f ; Kb = %.4f\n', Mg, J_p, J_2, Ra, Kt, Kb);
@@ -75,20 +76,23 @@ set_param(m,'Solver','ode45','StopTime','8','MaxStep','1e-3');
 blk = @(src,nom,pos,varargin) add_block(src,[m '/' nom],'Position',pos,varargin{:});
 S = 'simulink/';
 blk([S 'Sources/Constant'],'Consigne',[20 180 70 210],'Value','0');
-blk([S 'Sources/Constant'],'Biais',[20 300 70 330],'Value','0');            % biais de mesure (rad)
-blk([S 'Math Operations/Sum'],'Erreur',[120 250 150 280],'Inputs','-++','IconShape','round');
+blk([S 'Math Operations/Sum'],'Erreur',[120 250 150 280],'Inputs','-+','IconShape','round');
 blk([S 'Continuous/PID Controller'],'PID',[200 240 280 290],'P',v(Kp),'I',v(Ki),'D',v(Kd), ...
     'N',v(N),'LimitOutput','on','UpperSaturationLimit',v(MAX_V),'LowerSaturationLimit',v(-MAX_V), ...
     'AntiWindupMode','clamping');
-blk([S 'Continuous/State-Space'],'Moto',[380 220 560 310],'A',mat2str(A,10),'B',mat2str(B,10), ...
-    'C','eye(3)','D','zeros(3,1)','X0',mat2str([deg2rad(theta0_deg);0;0],10));
+Bp = [0; 1/J_p; -1/J_p];        % entree de perturbation : couple sur le chassis
+blk([S 'Sources/Pulse Generator'],'Perturbation',[230 330 290 360],'PulseType','Time based', ...
+    'Amplitude','0','Period','3','PulseWidth',v(100*0.1/3),'PhaseDelay','1');   % poussees a t = 1, 4, 7 s
+blk([S 'Signal Routing/Mux'],'Entrees',[320 240 325 340],'Inputs','2');
+blk([S 'Continuous/State-Space'],'Moto',[380 220 560 310],'A',mat2str(A,10),'B',mat2str([B Bp],10), ...
+    'C','eye(3)','D','zeros(3,2)','X0',mat2str([deg2rad(theta0_deg);0;0],10));
 blk([S 'Signal Routing/Demux'],'Demux',[640 200 645 320],'Outputs','3');
 blk([S 'Sinks/Scope'],'Scope',[800 120 860 340],'NumInputPorts','4');
 blk([S 'Sinks/To Workspace'],'Sauve_x',[640 380 720 405],'VariableName','sim_x','SaveFormat','Timeseries');
 blk([S 'Sinks/To Workspace'],'Sauve_u',[640 430 720 455],'VariableName','sim_u','SaveFormat','Timeseries');
 lien = @(a,b) add_line(m,a,b,'autorouting','on');
-lien('Consigne/1','Erreur/1');  lien('Biais/1','Erreur/3');  lien('Erreur/1','PID/1');
-lien('PID/1','Moto/1');         lien('Moto/1','Demux/1');
+lien('Consigne/1','Erreur/1');  lien('Erreur/1','PID/1');
+lien('PID/1','Entrees/1');      lien('Perturbation/1','Entrees/2');  lien('Entrees/1','Moto/1');         lien('Moto/1','Demux/1');
 lien('Demux/1','Erreur/2');                                   % retour : l'angle seul
 set_param(lien('PID/1','Scope/1'),'Name','motor_voltage');
 set_param(lien('Demux/1','Scope/2'),'Name','pendulum_angle');
@@ -102,7 +106,7 @@ figure('Color','w','Position',[60 60 1000 650]);
 tl = tiledlayout(3,1,'TileSpacing','compact');
 etiq = {'\theta (deg)','vitesse roue relative w (rad/s)','tension u (V)'};
 for j = 1:3, ax(j) = nexttile; hold on; grid on; ylabel(etiq{j}); end %#ok<SAGROW>
-set_param([m '/Biais'],'Value','0'); set_param(m,'StopTime','8');
+set_param([m '/Perturbation'],'Amplitude','0'); set_param(m,'StopTime','8');
 for ang = [theta0_deg, -theta0_deg]
     set_param([m '/Moto'],'X0',mat2str([deg2rad(ang);0;0],10));
     out = sim(m); t = out.sim_x.Time; X = squeeze(out.sim_x.Data); V = squeeze(out.sim_u.Data);
@@ -116,8 +120,8 @@ legend(ax(1),{sprintf('%+d deg',theta0_deg),sprintf('%+d deg',-theta0_deg)});
 xlabel(ax(3),'t (s)'); title(tl,'PID pur sur l''angle : theta -> 0 mais la roue ne revient pas au repos');
 exportgraphics(gcf,'PID_essai_10deg.png','Resolution',200);
 
-%% Essai 2 : biais de mesure de l'angle (IMU mal calibree), depart a 0 deg
-set_param([m '/Biais'],'Value',v(deg2rad(biais_deg)));
+%% Essai 2 : perturbation (poussees sur la moto), depart a 0 deg
+set_param([m '/Perturbation'],'Amplitude',v(pert_Nm));
 set_param([m '/Moto'],'X0','[0;0;0]'); set_param(m,'StopTime','10');
 out = sim(m); t = out.sim_x.Time; X = squeeze(out.sim_x.Data);
 if size(X,1) ~= numel(t), X = X.'; end
@@ -125,16 +129,16 @@ th = rad2deg(X(:,1)); w = X(:,3);
 ichute = find(abs(th) > theta_chute, 1);
 if ~isempty(ichute), t = t(1:ichute); th = th(1:ichute); w = w(1:ichute); end   % moto au sol : on arrete les courbes
 figure('Color','w','Position',[80 80 1000 450]); tl2 = tiledlayout(2,1,'TileSpacing','compact');
-nexttile; plot(t,th,'LineWidth',1.4); grid on; ylabel('\theta reel (deg)'); yline(theta_chute,'r--'); yline(-theta_chute,'r--');
-nexttile; plot(t,w,'LineWidth',1.4); grid on; ylabel('w (rad/s)'); xlabel('t (s)');
-title(tl2,sprintf('PID pur, biais de mesure %.1f deg : la roue accelere en permanence', biais_deg));
-exportgraphics(gcf,'PID_essai_biais.png','Resolution',200);
+nexttile; plot(t,th,'LineWidth',1.4); grid on; ylabel('\theta (deg)'); yline(-theta_chute,'r--'); xline([1 4 7],':'); xlim([0 10]);
+nexttile; plot(t,w,'LineWidth',1.4); grid on; ylabel('w (rad/s)'); xlabel('t (s)'); xline([1 4 7],':'); xlim([0 10]);
+title(tl2,sprintf('PID pur, 3 poussees de %.1f N.m : la vitesse de roue augmente a chaque poussee', pert_Nm));
+exportgraphics(gcf,'PID_essai_perturbation.png','Resolution',200);
 if isempty(ichute)
-    fprintf('Biais %.1f deg : pas de chute en 10 s (|w| = %.1f rad/s)\n', biais_deg, abs(w(end)));
+    fprintf('Poussees de %.1f N.m : pas de chute en 10 s (|w| = %.1f rad/s)\n', pert_Nm, abs(w(end)));
 else
-    fprintf('Biais %.1f deg : chute (|theta| > %.1f deg) a t = %.1f s ; vitesse de roue = %.1f rad/s (w_nl = %.1f)\n', ...
-        biais_deg, theta_chute, t(end), abs(w(end)), 330*2*pi/60);
+    fprintf('Poussees de %.1f N.m : chute (|theta| > %.1f deg) a t = %.1f s ; vitesse de roue = %.1f rad/s (w_nl = %.1f)\n', ...
+        pert_Nm, theta_chute, t(end), abs(w(end)), 330*2*pi/60);
 end
-set_param([m '/Biais'],'Value','0'); set_param(m,'StopTime','8');
+set_param([m '/Perturbation'],'Amplitude','0'); set_param(m,'StopTime','8');
 set_param([m '/Moto'],'X0',mat2str([deg2rad(theta0_deg);0;0],10)); save_system(m);
 open_system(m);
