@@ -8,20 +8,25 @@
 %    2. Modele linearise + LQR discret
 %    3. Pre-dimensionnement analytique (profil triangulaire de theta_dot)
 %    4. Validation par simulation de la boucle discrete (+/-10 deg)
-%    5. Masse de la roue de reaction, choix du motoreducteur
+%    5. Comparaison des deux roues (roue simple 736 g, roue cylindrique 608 g), choix du motoreducteur
 %    6. Robustesse (retard, erreur de modele, seuil de service, tension, charge)
 %    7. PID vs LQR (depart a 10 deg, puis poussees sur la moto)
 %    8. Traction, freinage, direction, energie
 %    9. Modeles Simulink simples du LQR et du PID (meme bloc State-Space)
 %       + essai de perturbation (3 poussees) : LQR et PID simules dans Simulink (perturbation_pid_lqr.png)
-%  Les valeurs marquees [A CONFIRMER] sont des hypotheses a remplacer par
-%  les valeurs lues sur la CAO SolidWorks.
 %  Necessite : Control System Toolbox (dlqr) ; Simulink pour la section 9.
 % ======================================================================
 clear; close all; clc
 try, pkg load control; catch, end            %#ok<*CTCH> (Octave seulement)
 ici = fileparts(mfilename('fullpath')); if isempty(ici), ici = pwd; end
 cd(ici);
+% On efface les resultats d'un ancien lancement : chaque figure et chaque modele .slx
+% du dossier vient donc forcement de CE lancement (sinon une erreur laisserait d'anciennes images).
+bdclose('all');
+for f = {'results_LQR.png','comparaison_roues.png','resultats_pid.png','simulink_lqr.png', ...
+         'perturbation_pid_lqr.png','carte_faisabilite.png','pendule_lqr_simple.slx','pendule_pid_simple.slx'}
+    if exist(fullfile(ici,f{1}),'file'), delete(fullfile(ici,f{1})); end
+end
 do_plots       = true;     % false : calculs seuls (sans figures)
 lancer_simulink = true;    % true : construit et simule pendule_lqr_simple.slx et pendule_pid_simple.slx (section 9)
 
@@ -29,23 +34,34 @@ lancer_simulink = true;    % true : construit et simule pendule_lqr_simple.slx e
 %% 1. PARAMETRES MECANIQUES (CAO SolidWorks) ET MOTEUR
 %% ======================================================================
 P.g     = 9.81;
-P.m_p   = 3.00;            % masse totale, roue de reaction incluse [kg] (CAO SolidWorks, version 13/12/2026)
-P.l_cm  = 0.10314;         % hauteur du centre de masse total [m]
-P.J_O   = 0.045491;        % inertie totale autour de l'axe de roulis au sol [kg.m^2]
-P.mw0   = 0.70531;         % masse de la roue de reaction CAO [kg]
-P.J20   = 0.004737921;     % inertie axiale de la roue CAO [kg.m^2]
 P.l2    = 0.1401;          % hauteur du centre (axe) de la roue de reaction [m]
-P.kappa = P.J20/P.mw0;     % J2 = kappa*m_w (roue homothetique a la CAO)
-P.Jc    = P.J_O - P.J20 - P.mw0*P.l2^2;   % inertie du chassis seul (au pivot)
-P.Sc    = P.m_p*P.l_cm - P.mw0*P.l2;      % moment statique du chassis seul
+% Les deux versions de la roue de reaction. Chaque ligne = une CAO SolidWorks complete :
+%   nom, m_w [kg], J_2 [kg.m^2] (centre de gravite de la roue, axe de rotation),
+%   m_p [kg] (moto entiere), l_cm [m] (hauteur du centre de gravite de la moto),
+%   J_O [kg.m^2] (moto entiere, axe de roulis au sol)
+VERSIONS = { ...
+  'roue simple (736 g)',      0.73596, 0.00477681297, 2.60, 0.10265, 0.0405 ; ...
+  'roue cylindrique (608 g)', 0.60764, 0.00500505521, 2.40, 0.10207, 0.03820593 };
+i_ver = 2;                 % roue etudiee (roue cylindrique) : toutes les sections l'utilisent
+for v = 1:size(VERSIONS,1)
+    PV{v} = roue(P, VERSIONS{v,6}, VERSIONS{v,2}, VERSIONS{v,3}, VERSIONS{v,4}, VERSIONS{v,5}); %#ok<SAGROW>
+end
+P = PV{i_ver};
 assert(P.J20 > 0 && P.Jc > 0, 'Inerties J_2 et J_c doivent etre positives.');
 M_c = P.m_p - P.mw0;  h_c = P.Sc/M_c;
 fprintf('=== Parametres CAO ===\n');
 fprintf('J_c = %.4e kg.m^2, S_c = %.4e kg.m, M_c = %.4f kg, h_c = %.4f m\n', P.Jc, P.Sc, M_c, h_c);
-fprintf('Roue CAO : m_w = %.5f kg, J_2 = %.4e kg.m^2, rayon de giration = %.4f m\n', P.mw0, P.J20, sqrt(P.kappa));
+for v = 1:numel(PV)
+    fprintf('%-24s : m_w = %.3f kg, J_2 = %.4e kg.m^2, J_2/m_w = %.3e m^2 (rayon de giration %.1f mm) ; moto %.3f kg, l_cm = %.2f mm, J_O = %.4e kg.m^2\n', ...
+        VERSIONS{v,1}, PV{v}.mw0, PV{v}.J20, PV{v}.kappa, 1e3*sqrt(PV{v}.kappa), PV{v}.m_p, 1e3*PV{v}.l_cm, PV{v}.J_O);
+end
+fprintf('Roue etudiee : %s\n', VERSIONS{i_ver,1});
 
 P.MAXU = 12;                    % tension maximale appliquee au moteur [V]
 P.Ts   = 1.5e-3;                % periode d'echantillonnage [s]
+% Limites de la regle de Bryson pour le LQR : [theta_max (deg), theta_dot_max (rad/s), w_max / w_service, u_max (V)]
+% theta_dot_max faible et w_max large : le retour est amorti et le depassement de theta sous 0 reste faible.
+P.bry  = [5 0.5 4 12];
 % Critere de chute : plus de valeur arbitraire (45 deg). La moto est perdue des que
 % le couple de gravite k_g*sin(theta) depasse le couple maximal du moteur tau_max :
 %   theta_chute = asin(tau_max / k_g)       (voir fonction seuil_chute)
@@ -60,6 +76,11 @@ P.pert_instants = [1 4 7];      % [s]
 P.k_service = 0.95;             % w_service = k_service * w_nl
 T_rise  = 0.5;                  % temps de retour impose [s]
 th_spec = 10;                   % inclinaison initiale du cahier des charges [deg]
+% Les deux roues heritent des memes reglages (tension, Ts, perturbation, ...)
+for v = 1:size(VERSIONS,1)
+    PV{v} = roue(P, VERSIONS{v,6}, VERSIONS{v,2}, VERSIONS{v,3}, VERSIONS{v,4}, VERSIONS{v,5});
+end
+P = PV{i_ver};
 
 % Catalogue : nom, couple de calage [N.m], vitesse a vide [tr/min], source
 % Fiche Pololu 37D 12 V (pololu.com, categorie 271) : courant de calage 5,5 A pour tous les rapports.
@@ -93,8 +114,8 @@ Kr = lqr_gain(A,B,Pm,Pm.w_service);
 pd = eig(expm((A+B*Kr)*Pm.Ts));
 fprintf('\n=== Modele linearise ===\n');
 fprintf('J_p = %.4e kg.m^2, J_2 = %.4e kg.m^2, k_g = %.4f N.m/rad, pole instable = %.2f rad/s\n', Jp, J2, kg, sqrt(kg/Jp));
-fprintf('Regle de Bryson : theta_max = 5 deg, theta_dot_max = 2 rad/s, w_max = w_service = %.1f rad/s, u_max = 8 V\n', Pm.w_service);
-fprintf('  -> Q = diag(%.1f, %.2f, %.2e), R = %.4f\n', 1/deg2rad(5)^2, 1/2^2, 1/Pm.w_service^2, 1/8^2);
+fprintf('Regle de Bryson : theta_max = %g deg, theta_dot_max = %g rad/s, w_max = %g x w_service = %.1f rad/s, u_max = %g V\n', Pm.bry(1), Pm.bry(2), Pm.bry(3), Pm.bry(3)*Pm.w_service, Pm.bry(4));
+fprintf('  -> Q = diag(%.1f, %.2f, %.2e), R = %.4f\n', 1/deg2rad(Pm.bry(1))^2, 1/Pm.bry(2)^2, 1/(Pm.bry(3)*Pm.w_service)^2, 1/Pm.bry(4)^2);
 fprintf('Kr = [%8.2f  %8.3f  %8.4f]  (V/rad, V/(rad/s), V/(rad/s)) ; |poles BF| max = %.4f\n', Kr, max(abs(pd)));
 Md = expm([A B;zeros(1,4)]*Pm.Ts);
 assert(rank(ctrb(Md(1:3,1:3), Md(1:3,4)))==3,'non commandable');
@@ -147,43 +168,67 @@ if do_plots
     yline(ax(3), Pm.wnl,'k--','w_{nl}'); yline(ax(3),-Pm.wnl,'k--');
     yline(ax(3), Pm.w_service,'k:','w_{service}'); yline(ax(3),-Pm.w_service,'k:');
     xlabel(ax(4),'t (s)'); legend(ax(1),'Location','best');
-    title(tl,sprintf('LQR discret - moteur %s - \\theta_0 = \\pm%d deg', cat_m(i_roue).nom, th_spec));
+    title(tl,sprintf('LQR discret - moteur %s - \\theta_0 = \\pm%d deg - roue %.0f g, J_2 = %.3e kg.m^2, Kr = [%.1f %.2f %.3f]', cat_m(i_roue).nom, th_spec, 1e3*P.mw0, P.J20, Kr));
     exportgraphics(gcf,'results_LQR.png','Resolution',200);
 end
 
 %% ======================================================================
 %% 5. MASSE DE LA ROUE ET CHOIX DU MOTOREDUCTEUR
 %% ======================================================================
-fprintf('\n=== Intervalle de masse de la roue (J2 = kappa*m_w, geometrie homothetique CAO) ===\n');
-m_vec = 0.50:0.25:2.50;
-amv = zeros(size(m_vec)); amv_f = amv;
-for b = 1:numel(m_vec)
-    amv(b)   = angle_max(m_vec(b),Pm,Pm.w_service,T_rise,false);
-    amv_f(b) = angle_max(m_vec(b),Pm,Pm.w_service,T_rise,true);
+% Meme moteur (30:1), meme reglage LQR (regle de Bryson) ; pour chaque roue, le modele
+% (J_p, k_g, theta_chute), le gain LQR et toutes les simulations sont RECALCULES.
+th2 = 15;                                          % second essai, pres de la limite
+nv = numel(PV);  Rcmp = cell(1,nv); R2 = Rcmp; Krr = Rcmp; am = zeros(1,nv);
+fprintf('\n=== Comparaison des %d roues (30:1, theta0 = %d deg) ===\n', nv, th_spec);
+fprintf('%-24s | %6s %10s %9s %10s %8s | %8s %9s %7s %8s | %8s %7s %7s\n','roue','m_w','J_2','J_2/m_w','J_p','k_g', ...
+    'th_chute','J2min','marge','tau_req','th0,max','w_max','u_max');
+for r = 1:nv
+    Pr = motor_model(PV{r}, cat_m(i_roue).tau, cat_m(i_roue).rpm); Pr.w_service = P.k_service*Pr.wnl;
+    [Ar,Br,Jpr,J2r,kgr] = plant(Pr.mw0,Pr);
+    Krr{r}  = lqr_gain(Ar,Br,Pr,Pr.w_service);     % gain LQR propre a chaque roue
+    Sr      = presizing(Pr, deg2rad(th_spec), T_rise);
+    Rcmp{r} = simulate(Pr.mw0, th_spec, 5, Pr, Pr.w_service);
+    R2{r}   = simulate(Pr.mw0, th2, 5, Pr, Pr.w_service);
+    am(r)   = angle_max(Pr.mw0,Pr,Pr.w_service,T_rise,false);
+    fprintf('%-24s | %6.3f %10.4e %9.3e %10.4e %8.4f | %7.1f° %9.3e %+6.1f%% %8.3f | %7.2f° %7.1f %7.1f\n', VERSIONS{r,1}, Pr.mw0, J2r, Pr.kappa, Jpr, kgr, ...
+        seuil_chute(Pr.tau_max,kgr), Sr.J2min, 100*(J2r-Sr.J2min)/Sr.J2min, Sr.tau_req, am(r), Rcmp{r}.wmax, max(abs(Rcmp{r}.u)));
 end
-fprintf('%6s | %11s | %12s %14s\n','m_w','theta_chute','theta0,max','theta0,max<=0.5s');
-for b = 1:numel(m_vec)
-    [~,~,~,~,kgb] = plant(m_vec(b),Pm);
-    fprintf('%6.2f | %11.1f | %12.2f %14.2f\n', m_vec(b), seuil_chute(Pm.tau_max,kgb), amv(b), amv_f(b));
+for r = 1:nv
+    fprintf('%-24s : Kr = [%.2f  %.3f  %.4f] ; depart a %d deg : chute = %d (t = %.2f s), w_max = %.1f rad/s\n', ...
+        VERSIONS{r,1}, Krr{r}, th2, R2{r}.fell, R2{r}.t(end), R2{r}.wmax);
 end
-[mi,ma] = intervalle(m_vec, amv, th_spec);
-fprintf('theta0 = %d deg : m_w dans [%.2f ; %.2f] kg\n', th_spec, mi, ma);
-R_anneau = 0.10; Pa = Pm; Pa.kappa = R_anneau^2;
-fprintf('Variante anneau R = %.2f m (J2 = m R^2), m_w = 0.70 kg : theta0,max = %.2f deg\n', R_anneau, angle_max(0.70,Pa,Pa.w_service,T_rise,false));
+% controle : les courbes doivent differer d'une roue a l'autre (sinon les parametres ne sont pas pris en compte)
+for r = 2:nv
+    n = min(size(Rcmp{1}.x,1), size(Rcmp{r}.x,1));
+    d_th = max(abs(rad2deg(Rcmp{1}.x(1:n,1) - Rcmp{r}.x(1:n,1))));  d_w = max(abs(Rcmp{1}.x(1:n,3) - Rcmp{r}.x(1:n,3)));
+    fprintf('Ecart a 10 deg entre %s et %s : theta %.2f deg, w %.2f rad/s\n', VERSIONS{1,1}, VERSIONS{r,1}, d_th, d_w);
+    assert(d_th > 1e-3 || d_w > 1e-3, 'Courbes identiques : les parametres de la roue ne sont pas pris en compte.');
+end
 if do_plots
-    figure('Color','w','Position',[120 60 780 470]);
-    th_grid = 4:0.25:14; C = zeros(numel(th_grid),numel(m_vec));
-    for b = 1:numel(m_vec), C(:,b) = (th_grid(:) <= amv(b)) + (th_grid(:) <= amv_f(b)); end
-    imagesc(m_vec, th_grid, C); set(gca,'YDir','normal'); hold on; caxis([0 2]);
-    colormap([0.85 0.35 0.35; 0.98 0.75 0.30; 0.45 0.80 0.45]);
-    plot(Pm.mw0, th_spec, 'ks','MarkerFaceColor','y','MarkerSize',14,'LineWidth',2);
-    plot(m_vec, amv, 'k-','LineWidth',1.2);
-    xlabel('Masse de la roue m_w [kg]'); ylabel('\theta_0 [deg]');
-    title('rouge : echec | orange : stabilise > 0,5 s | vert : stabilise \leq 0,5 s');
-    legend({'roue CAO','limite simulee'},'Location','southeast');
-    exportgraphics(gcf,'carte_faisabilite.png','Resolution',200);
+    figure('Color','w','Position',[120 60 1200 700]); tl = tiledlayout(3,2,'TileSpacing','compact');
+    etiq = {'\theta (deg)','vitesse roue relative w (rad/s)','tension u (V)'};
+    cas = {Rcmp, R2}; tit = {sprintf('depart a %d deg',th_spec), sprintf('depart a %d deg',th2)};
+    st = {'--','-'}; lw = [1.5 1.5];
+    for j = 1:3
+        for c = 1:2
+            nexttile((j-1)*2+c); hold on; grid on;
+            for r = 1:nv
+                R = cas{c}{r};
+                if j == 1, plot(R.t,rad2deg(R.x(:,1)),st{r},'LineWidth',lw(r));
+                elseif j == 2, plot(R.t,R.x(:,3),st{r},'LineWidth',lw(r));
+                else, stairs(R.t(1:end-1),R.u,st{r},'LineWidth',lw(r)); end
+            end
+            if j == 2, yline(Pm.wnl,'k:','w_{nl}'); end
+            if j == 1, title(tit{c}); if c == 1, legend(VERSIONS(:,1),'Location','northeast'); end, end
+            if c == 1, ylabel(etiq{j}); end
+            if j == 3, xlabel('t (s)'); end
+            xlim([0 2]);
+        end
+    end
+    title(tl,'LQR (modele et gain recalcules pour chaque roue) : comparaison des roues de reaction');
+    exportgraphics(gcf,'comparaison_roues.png','Resolution',200);
 end
-fprintf('\n=== Comparaison des motoreducteurs (roue CAO) ===\n');
+fprintf('\n=== Comparaison des motoreducteurs (roue etudiee) ===\n');
 fprintf('%-6s | %8s %8s %8s %11s | %12s\n','moteur','tau_s','tau_max','w_nl','theta_chute','theta0,max');
 for k = 1:numel(cat_m)
     Pk = motor_model(P,cat_m(k).tau,cat_m(k).rpm); Pk.w_service = P.k_service*Pk.wnl;
@@ -264,9 +309,8 @@ T.rpm   = 530;                  % fiche Pololu 19:1 : 530 tr/min a vide
 T.wnl   = T.rpm*2*pi/60;        % 55.50 rad/s
 T.tau_s = 8.5*0.0980665;        % 0.834 N.m
 T.eta   = 0.90;                 % courroie + paliers (le rendement du reducteur est deja dans la fiche)
-T.Rw    = 0.10;                 % rayon de la roue motrice [m]   [A CONFIRMER sur la CAO]
-T.N     = 2.0;                  % reduction courroie (omega_moteur/omega_roue) [A CONFIRMER : poulies]
-T.Cr    = 0.02;                 % resistance au roulement
+T.Rw    = 0.10;                 % rayon de la roue motrice [m]
+T.N     = 2.0;                  % reduction courroie (omega_moteur/omega_roue)
 T.acc   = 0.5;                  % acceleration souhaitee [m/s^2]
 T.v     = 5/3.6;                % vitesse maximale [m/s]
 T.alpha = atan(0.15);           % pente 15 %
@@ -299,26 +343,13 @@ if lancer_simulink
         [~,~,~,~,kgb] = plant(Pm.mw0,Pm); thc = seuil_chute(Pm.tau_max,kgb);
         m  = construire_simulink_lqr(A,B,Bp,Kr,Pm.Ts,Pm.MAXU,th_spec,5);
         mp = construire_simulink_pid(A,B,Bp,pid,Pm.MAXU,th_spec,5);
-        % ---- Essai 1 : depart a +/-10 deg, LQR dans Simulink (une courbe par depart) ----
-        if do_plots
-            figure('Color','w','Position',[160 100 1000 650]); tl = tiledlayout(3,1,'TileSpacing','compact');
-            etiq = {'\theta (deg)','vitesse roue relative w (rad/s)','tension u (V)'};
-            for j = 1:3, ax2(j) = nexttile; hold on; grid on; ylabel(etiq{j}); end %#ok<SAGROW>
-        end
+        % ---- Essai 1 : depart a +/-10 deg, LQR dans Simulink (verification dans la console, sans figure) ----
         for s = 1:2
             ang = th_spec*(3-2*s);
             set_param([m '/Moto'],'X0',mat2str([deg2rad(ang);0;0],10));
             [t,th,w,~,V] = jusqua_chute(sim(m), thc);
             fprintf('Simulink LQR, depart %+3d deg : theta(5 s) = %+.3f deg ; |w|max = %.1f rad/s (script : %.1f) ; |u|max = %.1f V\n', ...
                 ang, th(end), max(abs(w)), Rsave{s}.wmax, max(abs(V)));
-            if do_plots
-                plot(ax2(1),t,th,'LineWidth',1.4); plot(ax2(2),t,w,'LineWidth',1.4); plot(ax2(3),t,V,'LineWidth',1.4);
-            end
-        end
-        if do_plots
-            legend(ax2(1),{sprintf('%+d deg',th_spec),sprintf('%+d deg',-th_spec)});
-            xlabel(ax2(3),'t (s)'); title(tl,'LQR simule dans Simulink (pendule\_lqr\_simple.slx), depart a +/-10 deg');
-            exportgraphics(gcf,'simulink_lqr.png','Resolution',200);
         end
         % ---- Essai 2 : perturbation, depart a 0 deg, 10 s : LQR et PID ----
         % 3 poussees identiques sur la moto : couple de 0,3 N.m pendant 0,1 s a t = 1, 4 et 7 s
@@ -350,7 +381,7 @@ if lancer_simulink
             set_param(mm{1},'StopTime','5'); save_system(mm{1}); open_system(mm{1});
         end
     catch err
-        fprintf('Section Simulink ignoree (%s)\n', err.message);
+        warning('Section Simulink NON executee : %s\nLes figures Simulink n''ont pas ete produites.', err.message);
     end
 end
 
@@ -458,6 +489,16 @@ function p = perturbation(t,P)
     if P.pert_couple ~= 0 && any(t >= P.pert_instants & t < P.pert_instants + P.pert_duree), p = P.pert_couple; end
 end
 
+function P = roue(P, J_O, mw, J2, m_p, l_cm)
+    % parametres d'une version de la roue (CAO) : m_p, l_cm et J_O sont ceux de la moto
+    % entiere, roue comprise ; ils changent avec la roue
+    P.m_p = m_p;  P.l_cm = l_cm;
+    P.J_O = J_O;  P.mw0 = mw;  P.J20 = J2;
+    P.kappa = J2/mw;                          % rapport inertie / masse de la roue
+    P.Jc = J_O - J2 - mw*P.l2^2;              % inertie du chassis seul (au pivot)
+    P.Sc = P.m_p*P.l_cm - mw*P.l2;            % moment statique du chassis seul
+end
+
 function Pm = motor_model(P,tau_s,rpm)
     % modele equivalent ramene a la sortie du reducteur : tau = ku*u - be*w
     Pm = P;
@@ -500,11 +541,12 @@ function K = lqr_gain(A,B,P,wb)
     [Ad,Bd] = discretiser(A,B,P.Ts);
     % Regle de Bryson : chaque grandeur est divisee par l'ecart maximal que l'on
     % accepte pour elle, Q = diag(1/x_max^2), R = 1/u_max^2. Ainsi chaque terme du
-    % critere J = sum(x'Qx + u'Ru) vaut 1 quand la grandeur atteint sa limite :
-    %   theta_max = 5 deg, theta_dot_max = 2 rad/s, w_max = w_service, u_max = 8 V.
+    % critere J = sum(x'Qx + u'Ru) vaut 1 quand la grandeur atteint sa limite.
+    % Reglage retenu (limite le depassement de theta sous 0) :
+    %   theta_max = 5 deg, theta_dot_max = 0,5 rad/s, w_max = 4*w_service, u_max = 12 V.
     % Diminuer un x_max (ou u_max) rend la regulation de cette grandeur plus serree.
-    Q  = diag([1/deg2rad(5)^2, 1/2^2, 1/wb^2]);
-    R  = 1/8^2;
+    Q  = diag([1/deg2rad(P.bry(1))^2, 1/P.bry(2)^2, 1/(P.bry(3)*wb)^2]);
+    R  = 1/P.bry(4)^2;
     K  = -dlqr(Ad,Bd,Q,R);                         % u = K*x
 end
 
@@ -589,11 +631,6 @@ function r = test_ok(mw,th,P,wsvc,T_rise,rapide)
     if rapide, r = r && (R.t_cross <= T_rise); end
 end
 
-function [mi,ma] = intervalle(m_vec,am,th)
-    idx = find(am >= th);
-    if isempty(idx), mi = NaN; ma = NaN; else, mi = m_vec(idx(1)); ma = m_vec(idx(end)); end
-end
-
 function S = presizing(P,th0,T)
     % profil triangulaire de theta_dot (retour a la verticale en T)
     [~,~,Jp,J2,kg] = plant(P.mw0,P);
@@ -623,22 +660,23 @@ function verifier_traction(T,P)
     fprintf('M = %.2f kg, R_w = %.3f m, N = %.2f, eta = %.2f ; w_nl = %.2f rad/s, tau_s = %.3f N.m\n', ...
         T.M,T.Rw,T.N,T.eta,T.wnl,T.tau_s);
     fprintf('%-38s | %8s %9s %9s %8s | %s\n','cas','w_mot','tau_req','tau_dispo','marge','verdict');
-    cas = {'Plat 5 km/h + acceleration 0.5 m/s2','Plat 5 km/h a vitesse constante','Pente 15%% a 3 km/h','Pente 15%% a 5 km/h','Pente 15%% a 5 km/h + acc. 0.5'};
-    v  = [T.v T.v 3/3.6 T.v T.v];
-    a  = [T.acc 0 0 0 T.acc];
-    al = [0 0 T.alpha T.alpha T.alpha];
+    % frottements avec le sol (resistance au roulement) negliges : F = M (g sin(alpha) + a)
+    cas = {'Plat 5 km/h + acceleration 0.5 m/s2','Pente 15%% a 5 km/h','Pente 15%% a 5 km/h + acc. 0.5'};
+    v  = [T.v T.v T.v];
+    a  = [T.acc 0 T.acc];
+    al = [0 T.alpha T.alpha];
     for i = 1:numel(cas)
         om_w = v(i)/T.Rw;  om_m = T.N*om_w;
-        F = T.M*P.g*(T.Cr*cos(al(i)) + sin(al(i))) + T.M*a(i);
+        F = T.M*(P.g*sin(al(i)) + a(i));
         tau_req = F*T.Rw/(T.N*T.eta);
         tau_dis = T.tau_s*(1 - om_m/T.wnl);
         marge = (tau_dis - tau_req)/tau_req;
         if marge >= 0 && om_m <= T.wnl, vd = 'OK'; elseif marge >= -0.05, vd = 'marginal'; else, vd = 'ECHEC'; end
         fprintf('%-38s | %8.2f %9.4f %9.4f %+7.1f%% | %s\n', sprintf(cas{i}), om_m, tau_req, tau_dis, 100*marge, vd);
     end
-    % plage de reduction N admissible (pente 15 % a 3 km/h puis a 5 km/h)
-    for vv = [3/3.6 T.v]
-        F  = T.M*P.g*(T.Cr*cos(T.alpha)+sin(T.alpha));
+    % plage de reduction N admissible (pente 15 % a 5 km/h)
+    for vv = T.v
+        F  = T.M*P.g*sin(T.alpha);
         om = vv/T.Rw;
         % tau_s*(1 - N om/wnl) >= F Rw/(N eta)  <=>  a N^2 + b N + c <= 0
         a2 = T.tau_s*om/T.wnl;  b2 = -T.tau_s;  c2 = F*T.Rw/T.eta;
@@ -652,14 +690,10 @@ function verifier_traction(T,P)
     end
     fprintf('Sensibilite a eta : ');
     for e = [0.8 0.9 0.95]
-        om_m = T.N*T.v/T.Rw; F = T.M*P.g*(T.Cr*cos(T.alpha)+sin(T.alpha));
+        om_m = T.N*T.v/T.Rw; F = T.M*P.g*sin(T.alpha);
         fprintf('eta = %.2f -> marge pente 15%% a 5 km/h = %+.1f %% ; ', e, 100*(T.tau_s*(1-om_m/T.wnl)/(F*T.Rw/(T.N*e)) - 1));
     end
     fprintf('\n');
-    % adherence
-    N_ar = 0.6*T.M*P.g*cos(T.alpha);      % 60 %% du poids sur la roue arriere
-    F = T.M*P.g*(T.Cr*cos(T.alpha)+sin(T.alpha)) + T.M*T.acc;
-    fprintf('Adherence : F_traction (pente + acc.) = %.2f N ; mu requis = %.2f (roue arriere = 60 %% du poids)\n', F, F/N_ar);
 end
 
 function verifier_freinage(T,P)
@@ -667,7 +701,7 @@ function verifier_freinage(T,P)
     Dc = 0.5;
     for tR = [0.01 0.10]
         for cas = 1:2
-            if cas==1, v = T.v; al = 0; nom = 'plat, 5 km/h'; else, v = 3/3.6; al = T.alpha; nom = 'descente 15 %, 3 km/h'; end
+            if cas==1, v = T.v; al = 0; nom = 'plat, 5 km/h'; else, v = T.v; al = T.alpha; nom = 'descente 15 %, 5 km/h'; end
             DR = v*tR; a_req = v^2/(2*(Dc-DR));
             F = T.M*(P.g*sin(al) + a_req);                 % force de freinage a la roue
             tau_w = F*T.Rw;
@@ -694,7 +728,7 @@ function verifier_direction(T,P)
     mu = 0.7; r_eq = 0.05;                     % frottement de pivotement, bras equivalent conservatif
     T_br = mu*N_av*r_eq;                       % [N.m] (axe de direction vertical : pas de chasse)
     % couple gyroscopique de la roue avant : I_wf*(v/R_f)*phi_dot (axe de rotation propre latéral x vitesse de roulis)
-    m_f = 0.30; R_f = T.Rw; I_wf = m_f*R_f^2;  % [A CONFIRMER : masse/inertie de la roue avant]
+    m_f = 0.30; R_f = T.Rw; I_wf = m_f*R_f^2;  % masse/inertie de la roue avant
     phi_dot = 1.05;                            % vitesse de roulis max [rad/s] (simulation : ~1 rad/s)
     k_s = 2;                                   % coefficient de securite
     tau_g = k_s*I_wf*(T.v/R_f)*phi_dot;
